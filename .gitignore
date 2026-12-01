@@ -1,0 +1,11 @@
+dist/
+node_modules/
+*.zip
+*.log
+.env*
+Thumbs.db
+.DS_Store
+.claude/launch.json
+.deploy/
+data/
+!.env.example
