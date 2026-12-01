@@ -199,6 +199,22 @@
   });
   all("[data-print]").forEach(function (b) { b.addEventListener("click", function () { window.print(); }); });
 
+  // ---------------------------------------------------------------- product image zoom (1600 px version)
+  var zoom = $("[data-zoom-dialog]");
+  if (zoom && zoom.showModal) {
+    var zImg = $("[data-zoom-img]", zoom);
+    document.addEventListener("click", function (e) {
+      var a = e.target.closest("[data-zoom]");
+      if (!a) return;
+      e.preventDefault();
+      var inner = $("img", a);
+      zImg.src = a.getAttribute("href");
+      zImg.alt = inner ? inner.alt : "";
+      zoom.showModal();
+    });
+    zoom.addEventListener("click", function (e) { if (e.target === zoom || e.target.closest("[data-zoom-close]") || e.target === zImg) zoom.close(); });
+  }
+
   // ---------------------------------------------------------------- search suggestions
   var CATALOG = null, loading = null;
   function loadCatalog() {

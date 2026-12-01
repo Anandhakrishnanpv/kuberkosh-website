@@ -1,5 +1,7 @@
 // Server-rendered storefront pages. Same markup and classes as the static build (scripts/build.mjs),
 // now fed from the database, plus the quote list, accounts and quotation pages.
+import { existsSync, statSync } from "node:fs";
+import path from "node:path";
 import { imageUrls, STATUS_LABEL } from "./db.mjs";
 
 export const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -58,11 +60,22 @@ export function makeView(cat, site, user) {
   return { groups: visibleGroups, categories, products, catOf, inCat, catsIn, inGroup, groupHref, groupCrumb, wa, site, user, catImage };
 }
 
+// Browsers pick the size they need: 400 px on phones, 800 px normally, 1600 px on HD / retina screens.
 const img = (image, alt, sizes, eager = false) => {
   const u = imageUrls(image);
-  const set = u.small !== u.src ? ` srcset="${u.small} 400w, ${u.src} 800w" sizes="${sizes}"` : "";
+  const parts = [[u.small, 400], [u.src, 800], [u.large, 1600]].filter(([f], i, a) => a.findIndex(([g]) => g === f) === i);
+  const set = parts.length > 1 ? ` srcset="${parts.map(([f, w]) => `${f} ${w}w`).join(", ")}" sizes="${sizes}"` : "";
   return `<img src="${u.src}"${set} width="800" height="800" alt="${esc(alt)}"${eager ? ' fetchpriority="high"' : ' loading="lazy"'} decoding="async">`;
 };
+
+// Banner photos (hero, about): <name>.webp plus optional <name>-1920.webp / <name>-2560.webp made by scripts/hd-images.mjs
+const SITE_IMG = path.join(path.resolve(import.meta.dirname, ".."), "src/img/site");
+function banner(name, w, h, alt, sizes, eager = false, cls = "") {
+  const extra = [1920, 2560].filter((x) => existsSync(path.join(SITE_IMG, `${name}-${x}.webp`)));
+  let v = ""; try { v = `?v=${Math.round(statSync(path.join(SITE_IMG, `${name}.webp`)).mtimeMs).toString(36)}`; } catch {}
+  const set = extra.length ? ` srcset="/assets/img/site/${name}.webp${v} ${w}w, ${extra.map((x) => `/assets/img/site/${name}-${x}.webp${v} ${x}w`).join(", ")}" sizes="${sizes}"` : "";
+  return `<img${cls ? ` class="${cls}"` : ""} src="/assets/img/site/${name}.webp${v}"${set} width="${w}" height="${h}" alt="${esc(alt)}"${eager ? ' fetchpriority="high"' : ' loading="lazy"'} decoding="async">`;
+}
 
 // "Get a quote" on a product adds it to the quote list (JavaScript); without JavaScript it opens the product page.
 const addBtn = (p, cls = "", label = "Get a quote") => `<a class="btn btn-quote${cls ? ` ${cls}` : ""}" href="/products/${p.slug}.html" data-add="${esc(p.slug)}" data-name="${esc(p.name)}" data-img="${esc(imageUrls(p.image).small)}" data-unit="${esc(p.unit || "pcs")}">${label}</a>`;
@@ -182,6 +195,7 @@ ${body}
 </main>
 ${footer(v)}
 ${drawer}
+<dialog class="zoom" data-zoom-dialog aria-label="Enlarged product image"><button type="button" class="zoom-close" data-zoom-close aria-label="Close">${icon("close", 24)}</button><img alt="" data-zoom-img></dialog>
 <div class="toast" data-toast role="status" aria-live="polite" hidden></div>
 <a class="wa-float" href="https://wa.me/${esc(v.site.whatsapp)}" target="_blank" rel="noopener" aria-label="Chat on WhatsApp">${WA_ICON}</a>
 </body>
@@ -215,7 +229,7 @@ export function homePage(v) {
   const brandCount = (v.site.logoBrands || []).length + (v.site.otherBrands || []).length;
   return page(v, { flush: true, canonical: "/", title: `${v.site.name} | Industrial Components, Bengaluru`, jsonld: orgLd(v), body: `
 <section class="hero" aria-labelledby="hero-title">
-  <img class="hero-bg" src="/assets/img/site/hero.webp" width="1190" height="515" alt="" fetchpriority="high">
+  ${banner("hero", 1190, 515, "", "100vw", true, "hero-bg")}
   <div class="wrap hero-in">
     <div class="hero-copy">
       <p class="hero-kicker">Industrial, agriculture and borewell supplier, Bengaluru</p>
@@ -339,7 +353,7 @@ ${pageHead([{ name: "Products", href: "/products.html" }, ...v.groupCrumb(c), { 
 <div class="wrap page-body">
   <div class="pd">
     <div>
-      <div class="pd-img">${img(p.image, p.name, "(max-width: 767px) 100vw, 600px", true)}</div>
+      <a class="pd-img" href="${imageUrls(p.image).large}" data-zoom aria-label="Enlarge image of ${esc(p.name)}">${img(p.image, p.name, "(max-width: 767px) 100vw, 600px", true)}<span class="pd-zoom" aria-hidden="true">${icon("search", 18)}</span></a>
       <p class="pd-img-note">Image for reference. Exact make and model are confirmed in your quotation.</p>
     </div>
     <div class="pd-info">
@@ -396,7 +410,7 @@ ${pageHead([{ name: "About us" }], "About KuberKosh")}
       <p>Our portfolio covers motors and gearboxes, valves, gauges, switchgear, fuses, relays, circuit breakers, transformers, wires and cables, along with pumps, safety equipment and other industrial components.</p>
       <p>For agriculture we supply sprayers and watering equipment, drip irrigation, sprinklers, mulch films, pipes and fittings, sensors and monitoring equipment, pumps and motors, and pest-control equipment. We also supply complete borewell solutions: submersible pumps and motors, cables, pipes, borewell cameras, water level sensors and drilling equipment.</p>
     </div>
-    <img src="/assets/img/site/about.webp" width="1190" height="410" alt="Hard hat, engineering drawings and an industrial connector on a desk" loading="lazy">
+    ${banner("about", 1190, 410, "Hard hat, engineering drawings and an industrial connector on a desk", "(max-width: 767px) 100vw, 600px")}
   </div>
   <div class="why why-2 section">
     <div><h2>Our vision</h2><p>To be a globally trusted industrial solutions provider, recognised for innovation, quality and sustainable growth in power, connectivity and industrial infrastructure.</p></div>

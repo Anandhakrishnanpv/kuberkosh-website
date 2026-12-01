@@ -10,6 +10,7 @@ import {
 } from "./db.mjs";
 import { hashPassword, checkPassword, passwordProblem, startSession, endSession, loadUser, throttled, clearThrottle, randomPassword, randomKey } from "./auth.mjs";
 import { sendMail, mailEnabled } from "./mail.mjs";
+import { writeProductSet, PRODUCT_SIZES } from "./images.mjs";
 import * as V from "./views.mjs";
 
 const PORT = Number(process.env.PORT || 4300);
@@ -363,20 +364,25 @@ function sniff(buf) {
 }
 function removeUpload(image) {
   if (!image || !image.startsWith("upload:")) return;
-  const f = path.join(UPLOAD_DIR, path.basename(image.slice(7)));
-  if (existsSync(f)) try { unlinkSync(f); } catch {}
+  const base = path.basename(image.slice(7));
+  const files = base.includes(".") ? [base] : PRODUCT_SIZES.map(([, s]) => `${base}${s}.webp`);
+  for (const f of files) { const p = path.join(UPLOAD_DIR, f); if (existsSync(p)) try { unlinkSync(p); } catch {} }
 }
-A.post("/products/:id/image", express.raw({ type: "image/*", limit: "8mb" }), (req, res) => {
+// Uploads are re-encoded by sharp into 1600 / 800 / 400 px WebP, so a large camera photo becomes a fast HD image.
+A.post("/products/:id/image", express.raw({ type: "image/*", limit: "20mb" }), async (req, res) => {
   const id = Number(req.params.id);
   const p = one("SELECT image FROM products WHERE id = ?", id);
   if (!p) return bad(res, "Product not found.", 404);
-  const ext = Buffer.isBuffer(req.body) ? sniff(req.body) : null;
-  if (!ext) return bad(res, "Upload a JPG, PNG or WebP image (up to 8 MB).");
-  const name = `${randomBytes(10).toString("hex")}.${ext}`;
-  writeFileSync(path.join(UPLOAD_DIR, name), req.body);
-  run("UPDATE products SET image = ?, updated_at = datetime('now') WHERE id = ?", `upload:${name}`, id);
+  if (!Buffer.isBuffer(req.body) || !sniff(req.body)) return bad(res, "Upload a JPG, PNG or WebP image (up to 20 MB).");
+  const fit = req.query.fit === "cover" ? "cover" : "contain";
+  const base = randomBytes(10).toString("hex");
+  let info;
+  try { info = await writeProductSet(req.body, UPLOAD_DIR, base, { fit }); }
+  catch { return bad(res, "That image could not be read. Try saving it again as JPG or PNG."); }
+  run("UPDATE products SET image = ?, updated_at = datetime('now') WHERE id = ?", `upload:${base}`, id);
   removeUpload(p.image);
-  res.json({ ok: true, image: `upload:${name}`, url: `/uploads/${name}` });
+  res.json({ ok: true, image: `upload:${base}`, url: `/uploads/${base}-800.webp`, width: info.width, height: info.height,
+    note: Math.max(info.width, info.height) < 1200 ? "This photo is small, so it may look soft on HD screens. 1600 px or larger is best." : "" });
 });
 
 const categoryFields = (b) => ({ name: str(b.name, 120), short: str(b.short, 60) || null, group_slug: str(b.group_slug, 60), icon: str(b.icon, 30) || "pump", image: str(b.image, 120) || null,

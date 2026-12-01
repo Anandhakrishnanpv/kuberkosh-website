@@ -1,7 +1,7 @@
 // SQLite database (Node's built-in node:sqlite, no native modules to compile).
 // On first run the catalogue in src/catalog.mjs is copied in; after that the admin panel is the source of truth.
 import { DatabaseSync } from "node:sqlite";
-import { mkdirSync, existsSync } from "node:fs";
+import { mkdirSync, existsSync, statSync } from "node:fs";
 import path from "node:path";
 import { groups as seedGroups, categories as seedCats, products as seedProducts, logoBrands, otherBrands, site as seedSite } from "../src/catalog.mjs";
 
@@ -128,10 +128,30 @@ export function catalog({ includeInactive = false } = {}) {
 }
 
 // Image path helpers. Seeded images live in src/img/products (with -400 versions); uploads live in data/uploads.
+// Returns { small: 400 px, src: 800 px, large: 1600 px (or the best available) }.
+// Per image: whether a 1600 px version exists, and a version tag from the file's modified time,
+// so browsers fetch a replaced photo at once instead of showing the cached old one.
+const hdCache = new Map();
+const imgInfo = (slug) => {
+  if (!hdCache.has(slug)) {
+    const dir = path.join(ROOT, "src/img/products");
+    let v = "";
+    try { v = Math.round(statSync(path.join(dir, `${slug}.webp`)).mtimeMs).toString(36); } catch {}
+    hdCache.set(slug, { hd: existsSync(path.join(dir, `${slug}-1600.webp`)), v: v ? `?v=${v}` : "" });
+  }
+  return hdCache.get(slug);
+};
+export const forgetHd = () => hdCache.clear();
 export function imageUrls(image) {
-  if (!image) return { src: "/assets/img/site/og.jpg", small: "/assets/img/site/og.jpg" };
-  if (image.startsWith("upload:")) { const f = image.slice(7); return { src: `/uploads/${f}`, small: `/uploads/${f}` }; }
-  return { src: `/assets/img/products/${image}.webp`, small: `/assets/img/products/${image}-400.webp` };
+  if (!image) { const f = "/assets/img/site/og.jpg"; return { src: f, small: f, large: f }; }
+  if (image.startsWith("upload:")) {
+    const f = image.slice(7);
+    if (f.includes(".")) return { src: `/uploads/${f}`, small: `/uploads/${f}`, large: `/uploads/${f}` }; // older single-file upload
+    return { src: `/uploads/${f}-800.webp`, small: `/uploads/${f}-400.webp`, large: `/uploads/${f}.webp` };
+  }
+  const base = `/assets/img/products/${image}`;
+  const { hd, v } = imgInfo(image);
+  return { src: `${base}.webp${v}`, small: `${base}-400.webp${v}`, large: `${base}${hd ? "-1600" : ""}.webp${v}` };
 }
 
 // ------------------------------------------------------------ first-run seed

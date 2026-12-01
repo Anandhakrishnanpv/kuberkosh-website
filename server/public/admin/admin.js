@@ -29,7 +29,7 @@
   var chip = function (s) { return html`<span class="chip chip-${s}">${STATUS[s] || s}</span>`; };
   var imgUrl = function (image, small) {
     if (!image) return "/assets/img/site/og.jpg";
-    if (image.indexOf("upload:") === 0) return "/uploads/" + image.slice(7);
+    if (image.indexOf("upload:") === 0) { var f = image.slice(7); return "/uploads/" + f + (f.indexOf(".") > -1 ? "" : small ? "-400.webp" : "-800.webp"); }
     return "/assets/img/products/" + image + (small ? "-400" : "") + ".webp";
   };
 
@@ -452,7 +452,9 @@
             <label class="check"><input type="checkbox" name="featured"${raw(p.featured ? " checked" : "")}> Featured on home page</label>
             <label class="f"><span>Sort order</span><input type="number" name="sort" value="${p.sort}"><small>Lower numbers first within the category.</small></label></div></section>
           <section class="card"><h2 style="margin-bottom:10px">Image</h2>
-            ${isNew ? html`<p class="muted small">Save the product first, then upload its image.</p>` : html`<div class="img-edit"><img id="pimg" src="${imgUrl(p.image)}" alt=""><div class="drop" id="drop"><p>Drop a JPG, PNG or WebP here</p><label class="btn btn-s" style="margin-top:8px">Choose file<input type="file" id="pfile" accept="image/jpeg,image/png,image/webp" hidden></label></div></div><p class="muted small" style="margin-top:8px">Square images, 800 × 800 px or larger, look best.</p>`}</section>
+            ${isNew ? html`<p class="muted small">Save the product first, then upload its image.</p>` : html`<div class="img-edit"><img id="pimg" src="${imgUrl(p.image)}" alt=""><div class="drop" id="drop"><p>Drop a JPG, PNG or WebP here</p><label class="btn btn-s" style="margin-top:8px">Choose file<input type="file" id="pfile" accept="image/jpeg,image/png,image/webp" hidden></label></div></div>
+              <div class="grid" style="margin-top:10px"><label class="check"><input type="radio" name="fit" value="contain" checked form="none"> Show the whole product on white</label><label class="check"><input type="radio" name="fit" value="cover" form="none"> Fill the square (crop the edges of a scene photo)</label></div>
+              <p class="muted small" style="margin-top:8px">Use photos 1600 px or larger for HD. They are optimised automatically (up to 20 MB).</p>`}</section>
           <section class="card"><h2 style="margin-bottom:10px">Ordering details</h2><div class="grid g2">
             <label class="f"><span>Brand</span><input type="text" name="brand" value="${p.brand}"></label>
             <label class="f"><span>Part / model no.</span><input type="text" name="sku" value="${p.sku}"></label>
@@ -477,9 +479,10 @@
         var upload = function (file) {
           if (!file) return;
           if (!/^image\/(jpeg|png|webp)$/.test(file.type)) { toast("Use a JPG, PNG or WebP image.", true); return; }
-          if (file.size > 8 * 1024 * 1024) { toast("That image is larger than 8 MB.", true); return; }
-          toast("Uploading…");
-          A("/products/" + p.id + "/image", { body: file }).then(function (r) { $("#pimg").src = r.url; toast("Image updated"); }).catch(fail);
+          if (file.size > 20 * 1024 * 1024) { toast("That image is larger than 20 MB.", true); return; }
+          var fit = ($('input[name="fit"]:checked') || {}).value || "contain";
+          toast("Uploading and optimising…");
+          A("/products/" + p.id + "/image?fit=" + fit, { body: file }).then(function (r) { $("#pimg").src = r.url; toast(r.note || "Image updated in HD", !!r.note); }).catch(fail);
         };
         $("#pfile").onchange = function () { upload(this.files[0]); };
         var drop = $("#drop");

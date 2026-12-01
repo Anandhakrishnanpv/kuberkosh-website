@@ -44,6 +44,15 @@ Sign in, change the password under **Settings → My password**, then delete tha
 
 After the first start, **the admin panel is the place to edit products**; `src/catalog.mjs` is only the starting data.
 
+## Photos (HD)
+
+- **One product at a time:** Admin → Products → open the product → drop a photo on the Image box. Any JPG/PNG/WebP up to 20 MB is
+  converted to 1600, 800 and 400 px WebP automatically; HD screens and the click-to-zoom view get the 1600 px version.
+- **Many at once:** name each photo after the product's web address (e.g. `borewell-camera.jpg`, or `hero.jpg` for the home banner),
+  put them in one folder and run `npm run images -- "C:\path\to\folder"` (add `--cover` for scene photos that should fill the square).
+  Restart the server afterwards. Replaced originals are kept in `source/replaced-images/`.
+- Photo sources and licences: `source/IMAGE-CREDITS.md`.
+
 ## Email
 
 Without email settings, everything is saved and visible in the admin panel, but no emails are sent.
@@ -87,7 +96,7 @@ Settings on the host:
 - Passwords stored as scrypt hashes; sessions in HttpOnly, SameSite cookies
 - Sign-in, sign-up, quote and contact forms are rate-limited and have a spam trap
 - API writes accept only JSON from this site's own pages (cross-site requests are refused)
-- Uploaded images are checked by their content (JPG, PNG, WebP only, up to 8 MB)
+- Uploaded images are checked by their content (JPG, PNG, WebP only, up to 20 MB)
 - Guests can open a quotation only with its private link; customers only see their own quotes
 - Content Security Policy and other protective headers on every page
 
