@@ -19,7 +19,7 @@ services:
         value: "1"
       - key: SUPABASE_URL          # Supabase > Project Settings > API > Project URL
         sync: false
-      - key: SUPABASE_SERVICE_KEY  # Supabase > Project Settings > API > service_role secret key (keep private)
+      - key: SUPABASE_SERVICE_KEY  # Supabase > Project Settings > API Keys > secret key (sb_secret_...) or legacy service_role key
         sync: false
       - key: SUPABASE_BUCKET
         value: kuberkosh

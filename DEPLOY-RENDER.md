@@ -23,7 +23,7 @@ The code is on GitHub: https://github.com/Anandhakrishnanpv/kuberkosh-website
    Name: `kuberkosh`, choose a database password (you won't need it for this), region **Mumbai** (or Singapore), free plan.
 2. When the project is ready, open **Project Settings → API** (or **API Keys**) and keep this page open. You need:
    - **Project URL**, like `https://abcdefgh.supabase.co`
-   - the **service_role** secret key (click Reveal). **Keep it secret**: it gives full access to the storage.
+   - the **secret key** (API Keys page: a `sb_secret_...` key, or the legacy **service_role** key; click Reveal). **Keep it secret**: it gives full access to the storage.
      Paste it only into Render, never into the website or a chat.
 
 The store creates its private storage bucket (`kuberkosh`) by itself on the first start.

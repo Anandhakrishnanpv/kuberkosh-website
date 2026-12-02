@@ -18,7 +18,9 @@ const KEY = process.env.SUPABASE_SERVICE_KEY || "";
 const BUCKET = process.env.SUPABASE_BUCKET || "kuberkosh";
 export const cloudEnabled = !!(URL_ && KEY);
 
-const headers = (extra = {}) => ({ Authorization: `Bearer ${KEY}`, apikey: KEY, ...extra });
+// Legacy service_role keys are JWTs (sent as apikey and Bearer); the newer sb_secret_... keys go in apikey only.
+const isJwt = KEY.split(".").length === 3;
+const headers = (extra = {}) => ({ apikey: KEY, ...(isJwt ? { Authorization: `Bearer ${KEY}` } : {}), ...extra });
 const enc = (p) => p.split("/").map(encodeURIComponent).join("/");
 
 async function call(method, route, body, extra) {
