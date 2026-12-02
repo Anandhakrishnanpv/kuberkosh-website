@@ -13,6 +13,13 @@ if (process.env.SMTP_HOST) {
 }
 export const mailEnabled = () => !!transport;
 
+// Admin > Settings > Send test email. Unlike sendMail, a failure is reported back.
+export async function testMail(to) {
+  if (!transport) throw new Error("SMTP is not set up.");
+  await transport.sendMail({ from: process.env.SMTP_FROM || process.env.SMTP_USER, to, subject: "KuberKosh test email",
+    text: "This is a test from the KuberKosh admin panel. Email notifications are working." });
+}
+
 export async function sendMail({ to, subject, text, replyTo }) {
   if (!to) return;
   if (!transport) { console.log(`[mail] (SMTP not configured) to=${to} subject="${subject}"`); return; }

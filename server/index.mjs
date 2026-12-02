@@ -2,16 +2,16 @@
 // Start with `npm start` (see README). Data lives in data/ (SQLite database + uploaded images).
 import express from "express";
 import path from "node:path";
-import { writeFileSync, existsSync, unlinkSync } from "node:fs";
-import { randomBytes } from "node:crypto";
+import { writeFileSync } from "node:fs";
 import {
-  ROOT, DATA_DIR, UPLOAD_DIR, db, one, many, run, tx, catalog, getSettings, saveSettings, seedIfEmpty, parseProduct, parseCategory,
-  loadQuote, addEvent, quoteTotals, imageUrls, QUOTE_STATUSES, ORDER_STATUSES, STATUS_LABEL,
+  ROOT, DATA_DIR, UPLOAD_DIR, db, one, many, run, tx, catalog, getSettings, seedIfEmpty,
+  loadQuote, addEvent, quoteTotals, imageUrls, isStaff,
 } from "./db.mjs";
 import { hashPassword, checkPassword, passwordProblem, startSession, endSession, loadUser, throttled, clearThrottle, randomPassword, randomKey } from "./auth.mjs";
-import { sendMail, mailEnabled } from "./mail.mjs";
-import { writeProductSet, PRODUCT_SIZES } from "./images.mjs";
+import { sendMail } from "./mail.mjs";
 import * as V from "./views.mjs";
+import { A } from "./admin.mjs";
+import { str, emailOk, bad, ip, quoteUrl, absUrl, itemsText, quoteRef } from "./util.mjs";
 
 const PORT = Number(process.env.PORT || 4300);
 const app = express();
@@ -79,30 +79,16 @@ app.use("/api", express.json({ limit: "1mb" }));
 
 // ------------------------------------------------------------ helpers
 const ctx = (req) => V.makeView(catalog(), getSettings(), req.user);
-const str = (v, max = 500) => String(v ?? "").trim().slice(0, max);
-const emailOk = (e) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e);
-const bad = (res, msg, code = 400) => res.status(code).json({ error: msg });
-const ip = (req) => req.ip || req.socket.remoteAddress || "";
-const slugify = (s) => String(s).toLowerCase().replace(/&/g, " and ").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 80) || "item";
-const quoteUrl = (q, withKey) => `/quote/${q.ref}${withKey ? `?k=${q.access_key}` : ""}`;
-const absUrl = (rel) => getSettings().url.replace(/\/+$/, "") + rel;
-const isoDate = (d) => d.toISOString().slice(0, 10);
 const html = (res, body, code = 200) => res.status(code).type("html").send(body);
 
-function requireAdmin(req, res, next) {
-  if (!req.user) return bad(res, "Please sign in.", 401);
-  if (req.user.role !== "admin") return bad(res, "Admins only.", 403);
-  next();
-}
 // The customer can open a quote when signed in as its owner, or with its private link key.
 function quoteForVisitor(req) {
   const q = loadQuote("ref = ?", str(req.params.ref, 40).toUpperCase());
   if (!q) return null;
   const k = str(req.query.k, 100);
-  const owner = req.user && (q.user_id === req.user.id || req.user.role === "admin");
+  const owner = req.user && (q.user_id === req.user.id || isStaff(req.user));
   return owner || (k && k === q.access_key) ? q : null;
 }
-const itemsText = (q) => q.items.map((i, n) => `${n + 1}. ${i.product_name}${i.variant ? ` (${i.variant})` : ""} x ${i.qty} ${i.unit}${i.notes ? ` - ${i.notes}` : ""}`).join("\n");
 
 // ------------------------------------------------------------ storefront pages
 app.get(["/", "/index.html"], (req, res) => html(res, V.homePage(ctx(req))));
@@ -139,7 +125,7 @@ app.get("/quote/:ref", (req, res) => {
 app.get("/quote/:ref/print", (req, res) => {
   const q = quoteForVisitor(req);
   if (!q || !q.quoted_at) return html(res, V.notFoundPage(ctx(req)), 404);
-  html(res, V.quotePrintPage(getSettings(), q));
+  html(res, V.quotePrintPage(getSettings(), q, { proforma: req.query.doc === "proforma" && !!q.invoice_no }));
 });
 // Group pages: /industrial.html, /agriculture.html (only groups with more than one category)
 app.get("/:group.html", (req, res, next) => {
@@ -185,7 +171,7 @@ app.post("/api/quotes", async (req, res) => {
     const r = run(`INSERT INTO quotes(access_key, user_id, name, company, email, phone, gstin, location, message, gst_rate, terms) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
       randomKey(), req.user?.id ?? null, f.name, f.company, f.email, f.phone, f.gstin, f.location, f.message, Number(s.gstRate) || 0, s.quoteTerms || "");
     const id = Number(r.lastInsertRowid);
-    run("UPDATE quotes SET ref = ? WHERE id = ?", `KK-${new Date().getFullYear()}-${String(id).padStart(5, "0")}`, id);
+    run("UPDATE quotes SET ref = ? WHERE id = ?", quoteRef(id), id);
     const ins = db.prepare("INSERT INTO quote_items(quote_id, product_id, product_slug, product_name, variant, qty, unit, notes, sort) VALUES(?,?,?,?,?,?,?,?,?)");
     items.forEach((it, i) => ins.run(id, it.product_id, it.product_slug, it.product_name, it.variant, it.qty, it.unit, it.notes, i));
     addEvent(id, "new", "Quote request received", f.name);
@@ -285,308 +271,7 @@ app.post("/api/account/password", (req, res) => {
   res.json({ ok: true });
 });
 
-// ------------------------------------------------------------ admin API
-const A = express.Router();
-A.use(requireAdmin);
-
-A.get("/dashboard", (_req, res) => {
-  const count = (sql, ...a) => one(sql, ...a).n;
-  const byStatus = Object.fromEntries(QUOTE_STATUSES.map((s) => [s, count("SELECT COUNT(*) n FROM quotes WHERE status = ?", s)]));
-  const orders = Object.fromEntries(ORDER_STATUSES.map((s) => [s, count("SELECT COUNT(*) n FROM quotes WHERE order_status = ?", s)]));
-  const accepted = many("SELECT * FROM quotes WHERE status = 'accepted' AND order_status != 'cancelled'");
-  const orderValue = accepted.reduce((s, q) => s + quoteTotals(q, many("SELECT qty, unit_price FROM quote_items WHERE quote_id = ?", q.id)).total, 0);
-  const last30 = many(`SELECT date(created_at) d, COUNT(*) n FROM quotes WHERE created_at >= date('now', '-29 days') GROUP BY d ORDER BY d`);
-  const topProducts = many(`SELECT product_name name, product_slug slug, COUNT(*) n, SUM(qty) qty FROM quote_items GROUP BY product_name ORDER BY n DESC LIMIT 8`);
-  const mostViewed = many("SELECT name, slug, views FROM products ORDER BY views DESC LIMIT 5");
-  const recent = many("SELECT id, ref, name, company, status, order_status, created_at FROM quotes ORDER BY id DESC LIMIT 8");
-  res.json({
-    counts: { products: count("SELECT COUNT(*) n FROM products"), activeProducts: count("SELECT COUNT(*) n FROM products WHERE active = 1"), categories: count("SELECT COUNT(*) n FROM categories"),
-      customers: count("SELECT COUNT(*) n FROM users WHERE role = 'customer'"), quotes: count("SELECT COUNT(*) n FROM quotes"), unreadMessages: count("SELECT COUNT(*) n FROM messages WHERE is_read = 0"),
-      quotesThisMonth: count("SELECT COUNT(*) n FROM quotes WHERE created_at >= date('now', 'start of month')") },
-    byStatus, orders, orderValue, last30, topProducts, mostViewed, recent, mail: mailEnabled(),
-  });
-});
-
-// Catalogue
-A.get("/catalog", (_req, res) => res.json(catalog({ includeInactive: true })));
-const productFields = (b) => ({
-  name: str(b.name, 200), category_id: Number(b.category_id), summary: str(b.summary, 400), description: str(b.description, 5000),
-  options: JSON.stringify((Array.isArray(b.options) ? b.options : []).map(([k, v]) => [str(k, 80), str(v, 400)]).filter(([k, v]) => k && v).slice(0, 20)),
-  specs: JSON.stringify((Array.isArray(b.specs) ? b.specs : []).map(([k, v]) => [str(k, 80), str(v, 400)]).filter(([k, v]) => k && v).slice(0, 30)),
-  brand: str(b.brand, 80), sku: str(b.sku, 80), unit: str(b.unit, 20) || "pcs", moq: Math.max(1, Number(b.moq) || 1),
-  featured: b.featured ? 1 : 0, active: b.active === false ? 0 : 1, sort: Number(b.sort) || 0,
-});
-function uniqueSlug(table, base, exceptId = 0) {
-  let s = slugify(base), n = 1;
-  while (one(`SELECT id FROM ${table} WHERE slug = ? AND id != ?`, s, exceptId)) s = `${slugify(base)}-${++n}`;
-  return s;
-}
-A.post("/products", (req, res) => {
-  const f = productFields(req.body || {});
-  if (!f.name) return bad(res, "Enter a product name.");
-  if (!one("SELECT id FROM categories WHERE id = ?", f.category_id)) return bad(res, "Choose a category.");
-  const slug = uniqueSlug("products", str(req.body.slug, 80) || f.name);
-  const r = run(`INSERT INTO products(slug, name, category_id, summary, description, options, specs, brand, sku, unit, moq, featured, active, sort) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-    slug, f.name, f.category_id, f.summary, f.description, f.options, f.specs, f.brand, f.sku, f.unit, f.moq, f.featured, f.active, f.sort);
-  res.json(parseProduct(one("SELECT * FROM products WHERE id = ?", r.lastInsertRowid)));
-});
-A.put("/products/:id", (req, res) => {
-  const id = Number(req.params.id);
-  if (!one("SELECT id FROM products WHERE id = ?", id)) return bad(res, "Product not found.", 404);
-  const f = productFields(req.body || {});
-  if (!f.name) return bad(res, "Enter a product name.");
-  if (!one("SELECT id FROM categories WHERE id = ?", f.category_id)) return bad(res, "Choose a category.");
-  const slug = req.body.slug ? uniqueSlug("products", str(req.body.slug, 80), id) : one("SELECT slug FROM products WHERE id = ?", id).slug;
-  run(`UPDATE products SET slug=?, name=?, category_id=?, summary=?, description=?, options=?, specs=?, brand=?, sku=?, unit=?, moq=?, featured=?, active=?, sort=?, updated_at=datetime('now') WHERE id=?`,
-    slug, f.name, f.category_id, f.summary, f.description, f.options, f.specs, f.brand, f.sku, f.unit, f.moq, f.featured, f.active, f.sort, id);
-  res.json(parseProduct(one("SELECT * FROM products WHERE id = ?", id)));
-});
-A.patch("/products/:id", (req, res) => { // quick toggles from the list
-  const id = Number(req.params.id); const b = req.body || {};
-  if ("active" in b) run("UPDATE products SET active = ? WHERE id = ?", b.active ? 1 : 0, id);
-  if ("featured" in b) run("UPDATE products SET featured = ? WHERE id = ?", b.featured ? 1 : 0, id);
-  res.json({ ok: true });
-});
-A.delete("/products/:id", (req, res) => {
-  const p = one("SELECT image FROM products WHERE id = ?", Number(req.params.id));
-  if (!p) return bad(res, "Product not found.", 404);
-  run("DELETE FROM products WHERE id = ?", Number(req.params.id));
-  removeUpload(p.image);
-  res.json({ ok: true });
-});
-
-// Image upload: raw image body. Checked by its first bytes, not by the name or header.
-function sniff(buf) {
-  if (buf.length > 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return "jpg";
-  if (buf.length > 8 && buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return "png";
-  if (buf.length > 12 && buf.toString("ascii", 0, 4) === "RIFF" && buf.toString("ascii", 8, 12) === "WEBP") return "webp";
-  return null;
-}
-function removeUpload(image) {
-  if (!image || !image.startsWith("upload:")) return;
-  const base = path.basename(image.slice(7));
-  const files = base.includes(".") ? [base] : PRODUCT_SIZES.map(([, s]) => `${base}${s}.webp`);
-  for (const f of files) { const p = path.join(UPLOAD_DIR, f); if (existsSync(p)) try { unlinkSync(p); } catch {} }
-}
-// Uploads are re-encoded by sharp into 1600 / 800 / 400 px WebP, so a large camera photo becomes a fast HD image.
-A.post("/products/:id/image", express.raw({ type: "image/*", limit: "20mb" }), async (req, res) => {
-  const id = Number(req.params.id);
-  const p = one("SELECT image FROM products WHERE id = ?", id);
-  if (!p) return bad(res, "Product not found.", 404);
-  if (!Buffer.isBuffer(req.body) || !sniff(req.body)) return bad(res, "Upload a JPG, PNG or WebP image (up to 20 MB).");
-  const fit = req.query.fit === "cover" ? "cover" : "contain";
-  const base = randomBytes(10).toString("hex");
-  let info;
-  try { info = await writeProductSet(req.body, UPLOAD_DIR, base, { fit }); }
-  catch { return bad(res, "That image could not be read. Try saving it again as JPG or PNG."); }
-  run("UPDATE products SET image = ?, updated_at = datetime('now') WHERE id = ?", `upload:${base}`, id);
-  removeUpload(p.image);
-  res.json({ ok: true, image: `upload:${base}`, url: `/uploads/${base}-800.webp`, width: info.width, height: info.height,
-    note: Math.max(info.width, info.height) < 1200 ? "This photo is small, so it may look soft on HD screens. 1600 px or larger is best." : "" });
-});
-
-const categoryFields = (b) => ({ name: str(b.name, 120), short: str(b.short, 60) || null, group_slug: str(b.group_slug, 60), icon: str(b.icon, 30) || "pump", image: str(b.image, 120) || null,
-  intro: str(b.intro, 1000), features: JSON.stringify((Array.isArray(b.features) ? b.features : []).map((x) => str(x, 200)).filter(Boolean).slice(0, 12)), sort: Number(b.sort) || 0, active: b.active === false ? 0 : 1 });
-A.post("/categories", (req, res) => {
-  const f = categoryFields(req.body || {});
-  if (!f.name) return bad(res, "Enter a category name.");
-  if (!one("SELECT slug FROM groups WHERE slug = ?", f.group_slug)) return bad(res, "Choose a menu group.");
-  const slug = uniqueSlug("categories", str(req.body.slug, 80) || f.name);
-  const r = run("INSERT INTO categories(slug, group_slug, name, short, icon, image, intro, features, sort, active) VALUES(?,?,?,?,?,?,?,?,?,?)", slug, f.group_slug, f.name, f.short, f.icon, f.image, f.intro, f.features, f.sort, f.active);
-  res.json(parseCategory(one("SELECT * FROM categories WHERE id = ?", r.lastInsertRowid)));
-});
-A.put("/categories/:id", (req, res) => {
-  const id = Number(req.params.id);
-  if (!one("SELECT id FROM categories WHERE id = ?", id)) return bad(res, "Category not found.", 404);
-  const f = categoryFields(req.body || {});
-  if (!f.name) return bad(res, "Enter a category name.");
-  if (!one("SELECT slug FROM groups WHERE slug = ?", f.group_slug)) return bad(res, "Choose a menu group.");
-  const slug = req.body.slug ? uniqueSlug("categories", str(req.body.slug, 80), id) : one("SELECT slug FROM categories WHERE id = ?", id).slug;
-  run("UPDATE categories SET slug=?, group_slug=?, name=?, short=?, icon=?, image=?, intro=?, features=?, sort=?, active=? WHERE id=?", slug, f.group_slug, f.name, f.short, f.icon, f.image, f.intro, f.features, f.sort, f.active, id);
-  res.json(parseCategory(one("SELECT * FROM categories WHERE id = ?", id)));
-});
-A.delete("/categories/:id", (req, res) => {
-  const id = Number(req.params.id);
-  if (one("SELECT COUNT(*) n FROM products WHERE category_id = ?", id).n) return bad(res, "Move or delete the products in this category first.");
-  run("DELETE FROM categories WHERE id = ?", id);
-  res.json({ ok: true });
-});
-A.post("/groups", (req, res) => {
-  const name = str(req.body?.name, 60); if (!name) return bad(res, "Enter a group name.");
-  const slug = slugify(str(req.body?.slug, 60) || name);
-  if (one("SELECT slug FROM groups WHERE slug = ?", slug)) return bad(res, "A group with this address already exists.");
-  if (["products", "brands", "about", "contact", "quote-list", "track", "index"].includes(slug)) return bad(res, "That name is reserved. Choose another.");
-  run("INSERT INTO groups(slug, name, sort) VALUES(?,?,?)", slug, name, Number(req.body?.sort) || 0);
-  res.json({ ok: true });
-});
-A.put("/groups/:slug", (req, res) => {
-  const name = str(req.body?.name, 60); if (!name) return bad(res, "Enter a group name.");
-  run("UPDATE groups SET name = ?, sort = ? WHERE slug = ?", name, Number(req.body?.sort) || 0, req.params.slug);
-  res.json({ ok: true });
-});
-A.delete("/groups/:slug", (req, res) => {
-  if (one("SELECT COUNT(*) n FROM categories WHERE group_slug = ?", req.params.slug).n) return bad(res, "Move or delete the categories in this group first.");
-  run("DELETE FROM groups WHERE slug = ?", req.params.slug);
-  res.json({ ok: true });
-});
-
-// Quotes and orders
-A.get("/quotes", (req, res) => {
-  const where = [], args = [];
-  const s = str(req.query.status, 20);
-  if (s === "orders") where.push("q.status = 'accepted'");
-  else if (QUOTE_STATUSES.includes(s)) { where.push("q.status = ?"); args.push(s); }
-  else if (ORDER_STATUSES.includes(s)) { where.push("q.order_status = ?"); args.push(s); }
-  const term = str(req.query.q, 100);
-  if (term) { where.push("(q.ref LIKE ? OR q.name LIKE ? OR q.company LIKE ? OR q.email LIKE ? OR q.phone LIKE ? OR EXISTS (SELECT 1 FROM quote_items i WHERE i.quote_id = q.id AND i.product_name LIKE ?))"); args.push(...Array(6).fill(`%${term}%`)); }
-  const rows = many(`SELECT q.* FROM quotes q ${where.length ? "WHERE " + where.join(" AND ") : ""} ORDER BY q.id DESC LIMIT 500`, ...args);
-  res.json(rows.map((q) => { const items = many("SELECT qty, unit_price FROM quote_items WHERE quote_id = ?", q.id); const t = quoteTotals(q, items); return { ...q, access_key: undefined, item_count: items.length, total: t.total, priced: t.priced }; }));
-});
-A.get("/quotes.csv", (_req, res) => {
-  const rows = many("SELECT * FROM quotes ORDER BY id DESC");
-  const cell = (v) => { const s = String(v ?? ""); return /[",\n]|^[=+\-@]/.test(s) ? `"${s.replace(/^([=+\-@])/, "'$1").replace(/"/g, '""')}"` : s; };
-  const head = ["Reference", "Date", "Status", "Order status", "Name", "Company", "Email", "Phone", "Location", "GSTIN", "Items", "Total (INR)", "PO"];
-  const lines = rows.map((q) => { const items = many("SELECT * FROM quote_items WHERE quote_id = ?", q.id); const t = quoteTotals(q, items);
-    return [q.ref, q.created_at, STATUS_LABEL[q.status], STATUS_LABEL[q.order_status] || "", q.name, q.company, q.email, q.phone, q.location, q.gstin, items.map((i) => `${i.product_name} x ${i.qty}`).join("; "), q.quoted_at ? t.total.toFixed(2) : "", q.po_number].map(cell).join(","); });
-  res.type("text/csv").attachment(`kuberkosh-quotes-${isoDate(new Date())}.csv`).send("﻿" + [head.join(","), ...lines].join("\r\n"));
-});
-A.get("/quotes/:id", (req, res) => {
-  const q = loadQuote("id = ?", Number(req.params.id));
-  if (!q) return bad(res, "Quote not found.", 404);
-  q.customer = q.user_id ? one("SELECT id, name, email, company FROM users WHERE id = ?", q.user_id) : null;
-  q.link = quoteUrl(q, true);
-  res.json(q);
-});
-// Manual entry for requests that arrive by phone, WhatsApp or email
-A.post("/quotes", (req, res) => {
-  const b = req.body || {};
-  const name = str(b.name, 120), email = str(b.email, 160).toLowerCase(), phone = str(b.phone, 40);
-  if (!name || !emailOk(email) || !phone) return bad(res, "Enter the customer's name, a valid email and a phone number.");
-  const s = getSettings();
-  const user = one("SELECT id FROM users WHERE email = ?", email);
-  const id = tx(() => {
-    const r = run(`INSERT INTO quotes(access_key, user_id, name, company, email, phone, location, message, source, gst_rate, terms) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
-      randomKey(), user?.id ?? null, name, str(b.company, 160), email, phone, str(b.location, 160), str(b.message, 5000), str(b.source, 30) || "phone", Number(s.gstRate) || 0, s.quoteTerms || "");
-    const id = Number(r.lastInsertRowid);
-    run("UPDATE quotes SET ref = ? WHERE id = ?", `KK-${new Date().getFullYear()}-${String(id).padStart(5, "0")}`, id);
-    addEvent(id, "new", "Quote request received", req.user.name);
-    return id;
-  });
-  res.json({ id });
-});
-A.put("/quotes/:id", (req, res) => {
-  const id = Number(req.params.id);
-  const q = one("SELECT * FROM quotes WHERE id = ?", id);
-  if (!q) return bad(res, "Quote not found.", 404);
-  const b = req.body || {};
-  const items = Array.isArray(b.items) ? b.items.slice(0, 300) : null;
-  tx(() => {
-    run(`UPDATE quotes SET name=?, company=?, email=?, phone=?, gstin=?, location=?, gst_rate=?, freight=?, discount=?, valid_until=?, terms=?, customer_note=?, admin_note=?, tracking=?, po_number=?, updated_at=datetime('now') WHERE id=?`,
-      str(b.name ?? q.name, 120), str(b.company ?? q.company, 160), str(b.email ?? q.email, 160), str(b.phone ?? q.phone, 40), str(b.gstin ?? q.gstin, 20), str(b.location ?? q.location, 160),
-      Math.max(0, Number(b.gst_rate ?? q.gst_rate) || 0), Math.max(0, Number(b.freight ?? q.freight) || 0), Math.max(0, Number(b.discount ?? q.discount) || 0),
-      /^\d{4}-\d{2}-\d{2}$/.test(b.valid_until || "") ? b.valid_until : q.valid_until, str(b.terms ?? q.terms, 4000), str(b.customer_note ?? q.customer_note, 4000),
-      str(b.admin_note ?? q.admin_note, 4000), str(b.tracking ?? q.tracking, 1000), str(b.po_number ?? q.po_number, 80), id);
-    if (items) {
-      run("DELETE FROM quote_items WHERE quote_id = ?", id);
-      const ins = db.prepare("INSERT INTO quote_items(quote_id, product_id, product_slug, product_name, variant, qty, unit, notes, unit_price, lead_time, sort) VALUES(?,?,?,?,?,?,?,?,?,?,?)");
-      items.forEach((it, i) => {
-        const name = str(it.product_name, 200); if (!name) return;
-        const p = it.product_slug ? one("SELECT id, slug FROM products WHERE slug = ?", str(it.product_slug, 100)) : null;
-        const price = it.unit_price === "" || it.unit_price == null ? null : Math.max(0, Number(it.unit_price) || 0);
-        ins.run(id, p?.id ?? null, p?.slug ?? null, name, str(it.variant, 300), Math.max(0.001, Number(it.qty) || 1), str(it.unit, 20) || "pcs", str(it.notes, 1000), price, str(it.lead_time, 80), i);
-      });
-    }
-    if (q.status === "new") { run("UPDATE quotes SET status = 'reviewing' WHERE id = ?", id); addEvent(id, "reviewing", "Our team is preparing your quotation", req.user.name); }
-  });
-  res.json(loadQuote("id = ?", id));
-});
-A.post("/quotes/:id/send", (req, res) => {
-  const id = Number(req.params.id);
-  const q = loadQuote("id = ?", id);
-  if (!q) return bad(res, "Quote not found.", 404);
-  if (!q.items.length) return bad(res, "Add at least one line before sending.");
-  if (!q.totals.priced) return bad(res, "Enter a unit price for every line before sending the quotation.");
-  if (["accepted"].includes(q.status)) return bad(res, "This quote has already been accepted.");
-  const s = getSettings();
-  const valid = q.valid_until && new Date(q.valid_until) > new Date() ? q.valid_until : isoDate(new Date(Date.now() + (Number(s.quoteValidityDays) || 15) * 864e5));
-  run("UPDATE quotes SET status = 'quoted', quoted_at = datetime('now'), valid_until = ?, updated_at = datetime('now') WHERE id = ?", valid, id);
-  addEvent(id, "quoted", q.quoted_at ? "Revised quotation sent" : "Quotation sent", req.user.name);
-  const fresh = loadQuote("id = ?", id);
-  sendMail({ to: q.email, replyTo: s.email, subject: `Your quotation ${q.ref} from ${s.name}`,
-    text: `Dear ${q.name},\n\nYour quotation ${q.ref} is ready. Total: ₹${fresh.totals.total.toLocaleString("en-IN", { minimumFractionDigits: 2 })} (incl. GST), valid until ${valid}.\n\nView, download or accept it here:\n${absUrl(quoteUrl(fresh, true))}\n\n${q.customer_note ? q.customer_note + "\n\n" : ""}${s.name}\n${s.phone} · ${s.email}` });
-  res.json(fresh);
-});
-A.post("/quotes/:id/status", (req, res) => {
-  const id = Number(req.params.id);
-  const q = one("SELECT * FROM quotes WHERE id = ?", id);
-  if (!q) return bad(res, "Quote not found.", 404);
-  const b = req.body || {};
-  const note = str(b.note, 1000);
-  if (b.status) {
-    if (!QUOTE_STATUSES.includes(b.status)) return bad(res, "Unknown status.");
-    run("UPDATE quotes SET status = ?, order_status = CASE WHEN ? = 'accepted' THEN COALESCE(order_status, 'processing') ELSE NULL END, accepted_at = CASE WHEN ? = 'accepted' THEN COALESCE(accepted_at, datetime('now')) ELSE accepted_at END, updated_at = datetime('now') WHERE id = ?", b.status, b.status, b.status, id);
-    addEvent(id, b.status, note || STATUS_LABEL[b.status], req.user.name);
-  }
-  if (b.order_status) {
-    if (!ORDER_STATUSES.includes(b.order_status)) return bad(res, "Unknown order status.");
-    if (q.status !== "accepted" && !b.status) return bad(res, "Only accepted quotes have an order status.");
-    run("UPDATE quotes SET order_status = ?, tracking = COALESCE(?, tracking), updated_at = datetime('now') WHERE id = ?", b.order_status, b.tracking != null ? str(b.tracking, 1000) : null, id);
-    addEvent(id, b.order_status, note || STATUS_LABEL[b.order_status], req.user.name);
-  }
-  if (!b.status && !b.order_status && note) addEvent(id, "note", note, req.user.name, b.public ? 1 : 0);
-  if (b.notify && (b.status || b.order_status)) {
-    const label = STATUS_LABEL[b.order_status || b.status];
-    sendMail({ to: q.email, subject: `Update on ${q.ref}: ${label}`, text: `Dear ${q.name},\n\nStatus of ${q.ref}: ${label}.${note ? `\n\n${note}` : ""}${b.tracking ? `\n\nDispatch details: ${b.tracking}` : ""}\n\n${absUrl(quoteUrl(q, true))}\n\n${getSettings().name}` });
-  }
-  res.json(loadQuote("id = ?", id));
-});
-A.delete("/quotes/:id", (req, res) => { run("DELETE FROM quotes WHERE id = ?", Number(req.params.id)); res.json({ ok: true }); });
-
-// Customers and admins
-A.get("/users", (req, res) => {
-  const role = req.query.role === "admin" ? "admin" : "customer";
-  res.json(many(`SELECT u.id, u.email, u.name, u.company, u.phone, u.gstin, u.address, u.role, u.active, u.created_at, u.last_login,
-    (SELECT COUNT(*) FROM quotes q WHERE q.user_id = u.id) quotes, (SELECT COUNT(*) FROM quotes q WHERE q.user_id = u.id AND q.status = 'accepted') orders
-    FROM users u WHERE u.role = ? ORDER BY u.id DESC`, role));
-});
-A.post("/users", (req, res) => { // add an admin
-  const b = req.body || {};
-  const email = str(b.email, 160).toLowerCase(), name = str(b.name, 120);
-  if (!name || !emailOk(email)) return bad(res, "Enter a name and a valid email.");
-  const pwErr = passwordProblem(b.password); if (pwErr) return bad(res, pwErr);
-  const existing = one("SELECT id FROM users WHERE email = ?", email);
-  if (existing) run("UPDATE users SET role = 'admin', password_hash = ?, active = 1 WHERE id = ?", hashPassword(b.password), existing.id);
-  else run("INSERT INTO users(email, name, password_hash, role) VALUES(?,?,?, 'admin')", email, name, hashPassword(b.password));
-  res.json({ ok: true });
-});
-A.patch("/users/:id", (req, res) => {
-  const id = Number(req.params.id); const b = req.body || {};
-  if (id === req.user.id && (b.active === false || b.role === "customer")) return bad(res, "You cannot disable or demote your own account.");
-  if ("active" in b) { run("UPDATE users SET active = ? WHERE id = ?", b.active ? 1 : 0, id); if (!b.active) run("DELETE FROM sessions WHERE user_id = ?", id); }
-  if (b.role === "customer" || b.role === "admin") run("UPDATE users SET role = ? WHERE id = ?", b.role, id);
-  res.json({ ok: true });
-});
-
-// Messages
-A.get("/messages", (_req, res) => res.json(many("SELECT * FROM messages ORDER BY id DESC LIMIT 500")));
-A.patch("/messages/:id", (req, res) => { run("UPDATE messages SET is_read = ? WHERE id = ?", req.body?.is_read ? 1 : 0, Number(req.params.id)); res.json({ ok: true }); });
-A.delete("/messages/:id", (req, res) => { run("DELETE FROM messages WHERE id = ?", Number(req.params.id)); res.json({ ok: true }); });
-
-// Settings
-A.get("/settings", (_req, res) => res.json({ ...getSettings(), mailEnabled: mailEnabled() }));
-A.put("/settings", (req, res) => {
-  const b = req.body || {}; const patch = {};
-  for (const k of ["name", "tagline", "url", "description", "phone", "whatsapp", "email", "address", "notifyEmail", "quoteTerms", "gstin"]) if (k in b) patch[k] = str(b[k], 4000);
-  if ("whatsapp" in patch) patch.whatsapp = patch.whatsapp.replace(/\D/g, "");
-  if ("url" in patch) patch.url = patch.url.replace(/\/+$/, "");
-  if ("gstRate" in b) patch.gstRate = Math.max(0, Number(b.gstRate) || 0);
-  if ("quoteValidityDays" in b) patch.quoteValidityDays = Math.max(1, Math.round(Number(b.quoteValidityDays) || 15));
-  if (b.social && typeof b.social === "object") patch.social = Object.fromEntries(["facebook", "instagram", "linkedin", "youtube"].map((k) => [k, /^https?:\/\//.test(str(b.social[k], 300)) ? str(b.social[k], 300) : ""]));
-  for (const k of ["logoBrands", "otherBrands"]) if (Array.isArray(b[k])) patch[k] = b[k].map((x) => str(x, 80)).filter(Boolean).slice(0, 300);
-  saveSettings(patch);
-  res.json(getSettings());
-});
-
+// ------------------------------------------------------------ admin API (server/admin.mjs)
 app.use("/api/admin", A);
 app.use("/api", (_req, res) => bad(res, "Not found.", 404));
 

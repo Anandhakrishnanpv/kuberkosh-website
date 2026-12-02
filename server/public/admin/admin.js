@@ -189,7 +189,7 @@
     var status = q.get("status") || "";
     var term = q.get("q") || "";
     Promise.all([A("/quotes?status=" + encodeURIComponent(status) + "&q=" + encodeURIComponent(term)), refreshCounts()]).then(function (res) {
-      var rows = res[0], d = res[1];
+      var rows = res[0].rows || res[0], d = res[1];
       var tabs = [["", "All", d.counts.quotes], ["new", "New", d.byStatus.new], ["reviewing", "Reviewing", d.byStatus.reviewing], ["quoted", "Quoted", d.byStatus.quoted],
         ["orders", "Orders", d.byStatus.accepted], ["processing", "To dispatch", d.orders.processing], ["dispatched", "Dispatched", d.orders.dispatched], ["delivered", "Delivered", d.orders.delivered],
         ["rejected", "Declined", d.byStatus.rejected], ["closed", "Closed", d.byStatus.closed]];

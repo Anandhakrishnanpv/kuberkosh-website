@@ -72,7 +72,28 @@ CREATE INDEX IF NOT EXISTS idx_products_cat ON products(category_id);
 CREATE INDEX IF NOT EXISTS idx_quotes_user ON quotes(user_id);
 CREATE INDEX IF NOT EXISTS idx_quotes_status ON quotes(status);
 CREATE INDEX IF NOT EXISTS idx_items_quote ON quote_items(quote_id);
+CREATE TABLE IF NOT EXISTS payments (
+  id INTEGER PRIMARY KEY, quote_id INTEGER NOT NULL REFERENCES quotes(id) ON DELETE CASCADE,
+  amount REAL NOT NULL, method TEXT DEFAULT '', reference TEXT DEFAULT '', paid_on TEXT NOT NULL, note TEXT DEFAULT '',
+  created_by TEXT DEFAULT '', created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_payments_quote ON payments(quote_id);
+CREATE TABLE IF NOT EXISTS audit_log (
+  id INTEGER PRIMARY KEY, at TEXT NOT NULL DEFAULT (datetime('now')), user_id INTEGER, user_name TEXT DEFAULT '',
+  action TEXT NOT NULL, entity TEXT DEFAULT '', entity_id TEXT DEFAULT '', details TEXT DEFAULT ''
+);
 `);
+
+// Columns added after the first release (older databases get them on start)
+function addColumn(table, col, def) {
+  if (!db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === col)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${def}`);
+}
+addColumn("products", "list_price", "REAL");            // internal price, pre-fills quotation lines; never shown publicly
+addColumn("users", "notes", "TEXT DEFAULT ''");          // internal notes about a customer
+addColumn("quotes", "invoice_no", "TEXT DEFAULT ''");    // proforma invoice number
+addColumn("quotes", "invoice_date", "TEXT");
+addColumn("quotes", "assigned_to", "INTEGER");          // admin / staff member handling the quote
+// role: 'admin' (everything), 'staff' (daily work, no settings / users / deletes), 'customer'
 
 // ------------------------------------------------------------ small helpers
 export const one = (sql, ...a) => db.prepare(sql).get(...a);
@@ -102,6 +123,15 @@ const DEFAULT_SETTINGS = {
   gstin: "",
   social: { facebook: "", instagram: "", linkedin: "", youtube: "" },
   logoBrands, otherBrands,
+  // Website content (Admin > Website)
+  announcement: "", announcementLink: "",
+  heroKicker: "Industrial, agriculture and borewell supplier, Bengaluru",
+  heroLead: "Industrial components, agriculture equipment and borewell solutions from trusted global brands.",
+  aboutText: "KuberKosh Industrial Solutions is an industrial material and equipment supplier based in Bengaluru, Karnataka, trading electrical equipment, mechanical switchgear, agriculture equipment and borewell products in India and abroad.\n\nOur portfolio covers motors and gearboxes, valves, gauges, switchgear, fuses, relays, circuit breakers, transformers, wires and cables, along with pumps, safety equipment and other industrial components.\n\nFor agriculture we supply sprayers and watering equipment, drip irrigation, sprinklers, mulch films, pipes and fittings, sensors and monitoring equipment, pumps and motors, and pest-control equipment. We also supply complete borewell solutions: submersible pumps and motors, cables, pipes, borewell cameras, water level sensors and drilling equipment.",
+  vision: "To be a globally trusted industrial solutions provider, recognised for innovation, quality and sustainable growth in power, connectivity and industrial infrastructure.",
+  mission: "To deliver high-performance products and customised solutions that empower industries, exceed customer expectations, ensure operational efficiency and build a sustainable future.",
+  // Proforma invoices
+  invoicePrefix: "KK/PI/", nextInvoiceNo: 1, bankDetails: "",
 };
 export function getSettings() {
   const s = { ...DEFAULT_SETTINGS };
@@ -198,8 +228,15 @@ export function loadQuote(where, ...args) {
   q.items = many("SELECT * FROM quote_items WHERE quote_id = ? ORDER BY sort, id", q.id);
   q.events = many("SELECT * FROM quote_events WHERE quote_id = ? ORDER BY id", q.id);
   q.totals = quoteTotals(q, q.items);
+  q.payments = many("SELECT * FROM payments WHERE quote_id = ? ORDER BY paid_on, id", q.id);
+  Object.assign(q.totals, paymentInfo(q.totals.total, q.payments.reduce((s, p) => s + p.amount, 0)));
   return q;
 }
+export function paymentInfo(total, paid) {
+  const balance = Math.round((total - paid) * 100) / 100;
+  return { paid, balance, payment_status: paid <= 0 ? "unpaid" : balance > 0.5 ? "partial" : "paid" };
+}
+export const isStaff = (u) => !!u && (u.role === "admin" || u.role === "staff");
 
 export function addEvent(quoteId, kind, text = "", actor = "", isPublic = 1) {
   run("INSERT INTO quote_events(quote_id, kind, text, actor, public) VALUES(?,?,?,?,?)", quoteId, kind, text, actor, isPublic ? 1 : 0);

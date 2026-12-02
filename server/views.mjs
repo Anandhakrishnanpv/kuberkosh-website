@@ -2,7 +2,7 @@
 // now fed from the database, plus the quote list, accounts and quotation pages.
 import { existsSync, statSync } from "node:fs";
 import path from "node:path";
-import { imageUrls, STATUS_LABEL } from "./db.mjs";
+import { imageUrls, STATUS_LABEL, UPLOAD_DIR } from "./db.mjs";
 
 export const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 const slugify = (s) => s.toLowerCase().replace(/&/g, "-and-").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
@@ -68,14 +68,19 @@ const img = (image, alt, sizes, eager = false) => {
   return `<img src="${u.src}"${set} width="800" height="800" alt="${esc(alt)}"${eager ? ' fetchpriority="high"' : ' loading="lazy"'} decoding="async">`;
 };
 
-// Banner photos (hero, about): <name>.webp plus optional <name>-1920.webp / <name>-2560.webp made by scripts/hd-images.mjs
+// Banner photos (hero, about): <name>.webp plus optional <name>-1920.webp / <name>-2560.webp made by scripts/hd-images.mjs.
+// A banner uploaded in Admin > Website (data/uploads/site) takes the place of the built-in one.
 const SITE_IMG = path.join(path.resolve(import.meta.dirname, ".."), "src/img/site");
+const SITE_UP = path.join(UPLOAD_DIR, "site");
 function banner(name, w, h, alt, sizes, eager = false, cls = "") {
-  const extra = [1920, 2560].filter((x) => existsSync(path.join(SITE_IMG, `${name}-${x}.webp`)));
-  let v = ""; try { v = `?v=${Math.round(statSync(path.join(SITE_IMG, `${name}.webp`)).mtimeMs).toString(36)}`; } catch {}
-  const set = extra.length ? ` srcset="/assets/img/site/${name}.webp${v} ${w}w, ${extra.map((x) => `/assets/img/site/${name}-${x}.webp${v} ${x}w`).join(", ")}" sizes="${sizes}"` : "";
-  return `<img${cls ? ` class="${cls}"` : ""} src="/assets/img/site/${name}.webp${v}"${set} width="${w}" height="${h}" alt="${esc(alt)}"${eager ? ' fetchpriority="high"' : ' loading="lazy"'} decoding="async">`;
+  const up = existsSync(path.join(SITE_UP, `${name}.webp`));
+  const dir = up ? SITE_UP : SITE_IMG, url = up ? "/uploads/site" : "/assets/img/site";
+  const extra = [1920, 2560].filter((x) => existsSync(path.join(dir, `${name}-${x}.webp`)));
+  let v = ""; try { v = `?v=${Math.round(statSync(path.join(dir, `${name}.webp`)).mtimeMs).toString(36)}`; } catch {}
+  const set = extra.length ? ` srcset="${url}/${name}.webp${v} ${w}w, ${extra.map((x) => `${url}/${name}-${x}.webp${v} ${x}w`).join(", ")}" sizes="${sizes}"` : "";
+  return `<img${cls ? ` class="${cls}"` : ""} src="${url}/${name}.webp${v}"${set} width="${w}" height="${h}" alt="${esc(alt)}"${eager ? ' fetchpriority="high"' : ' loading="lazy"'} decoding="async">`;
 }
+const paras = (t) => String(t || "").split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean).map((p) => `<p>${esc(p)}</p>`).join("\n      ");
 
 // "Get a quote" on a product adds it to the quote list (JavaScript); without JavaScript it opens the product page.
 const addBtn = (p, cls = "", label = "Get a quote") => `<a class="btn btn-quote${cls ? ` ${cls}` : ""}" href="/products/${p.slug}.html" data-add="${esc(p.slug)}" data-name="${esc(p.name)}" data-img="${esc(imageUrls(p.image).small)}" data-unit="${esc(p.unit || "pcs")}">${label}</a>`;
@@ -99,7 +104,9 @@ const crumbs = (items) => `<nav class="crumbs" aria-label="Breadcrumb"><ol><li><
   .map((it, i) => `<li>${icon("chevron", 14)}${i === items.length - 1 || !it.href ? `<span aria-current="page">${esc(it.name)}</span>` : `<a href="${it.href}">${esc(it.name)}</a>`}</li>`)
   .join("")}</ol></nav>`;
 
+const announce = (v) => !v.site.announcement ? "" : `<div class="announce">${v.site.announcementLink ? `<a href="${esc(v.site.announcementLink)}">${esc(v.site.announcement)}</a>` : `<span>${esc(v.site.announcement)}</span>`}</div>`;
 const header = (v, nav) => `<a class="skip" href="#main">Skip to content</a>
+${announce(v)}
 <div class="topbar"><div class="wrap topbar-in">
   <div class="topbar-contact"><a href="${v.site.phoneHref}">${icon("phone", 15)}${esc(v.site.phone)}</a><a href="mailto:${esc(v.site.email)}">${icon("mail", 15)}${esc(v.site.email)}</a></div>
   <div class="topbar-links"><a href="/about.html">About us</a><a href="/brands.html">Brands</a><a href="/track.html">Track a quote</a><a href="/contact.html">Contact</a></div>
@@ -232,9 +239,9 @@ export function homePage(v) {
   ${banner("hero", 1190, 515, "", "100vw", true, "hero-bg")}
   <div class="wrap hero-in">
     <div class="hero-copy">
-      <p class="hero-kicker">Industrial, agriculture and borewell supplier, Bengaluru</p>
+      <p class="hero-kicker">${esc(v.site.heroKicker)}</p>
       <h1 id="hero-title">${esc(v.site.tagline).split(". ").map((s, i, a) => `<span>${s}${i < a.length - 1 ? "." : ""}</span>`).join(" ")}</h1>
-      <p class="hero-lead">Industrial components, agriculture equipment and borewell solutions from trusted global brands.</p>
+      <p class="hero-lead">${esc(v.site.heroLead)}</p>
       <div class="hero-btns">${quoteBtn("btn-lg")}<a class="btn btn-ghost btn-lg" href="/products.html">View all products</a></div>
       <dl class="hero-stats">
         <div><dt>Product categories</dt><dd>${v.categories.length}</dd></div>
@@ -406,15 +413,13 @@ ${pageHead([{ name: "About us" }], "About KuberKosh")}
 <div class="wrap page-body">
   <div class="about">
     <div>
-      <p>KuberKosh Industrial Solutions is an industrial material and equipment supplier based in Bengaluru, Karnataka, trading electrical equipment, mechanical switchgear, agriculture equipment and borewell products in India and abroad.</p>
-      <p>Our portfolio covers motors and gearboxes, valves, gauges, switchgear, fuses, relays, circuit breakers, transformers, wires and cables, along with pumps, safety equipment and other industrial components.</p>
-      <p>For agriculture we supply sprayers and watering equipment, drip irrigation, sprinklers, mulch films, pipes and fittings, sensors and monitoring equipment, pumps and motors, and pest-control equipment. We also supply complete borewell solutions: submersible pumps and motors, cables, pipes, borewell cameras, water level sensors and drilling equipment.</p>
+      ${paras(v.site.aboutText)}
     </div>
     ${banner("about", 1190, 410, "Hard hat, engineering drawings and an industrial connector on a desk", "(max-width: 767px) 100vw, 600px")}
   </div>
   <div class="why why-2 section">
-    <div><h2>Our vision</h2><p>To be a globally trusted industrial solutions provider, recognised for innovation, quality and sustainable growth in power, connectivity and industrial infrastructure.</p></div>
-    <div><h2>Our mission</h2><p>To deliver high-performance products and customised solutions that empower industries, exceed customer expectations, ensure operational efficiency and build a sustainable future.</p></div>
+    <div><h2>Our vision</h2>${paras(v.site.vision)}</div>
+    <div><h2>Our mission</h2>${paras(v.site.mission)}</div>
   </div>
   <section class="section" aria-labelledby="h-adv">
     <div class="sec-head"><h2 id="h-adv">The KuberKosh advantage</h2></div>
@@ -564,6 +569,8 @@ ${pageHead(v.user ? [{ name: "My account", href: "/account" }, { name: q.ref }] 
         </form>
       </section>` : ""}
       ${q.order_status && q.tracking ? `<section class="info-card"><h2>Dispatch details</h2><p>${esc(q.tracking)}</p></section>` : ""}
+      ${q.status === "accepted" && (q.invoice_no || q.totals.paid > 0) ? `<section class="info-card"><div class="qv-head"><h2>Invoice and payment</h2>${q.invoice_no ? `<a class="btn btn-light" href="/quote/${esc(q.ref)}/print?doc=proforma${k ? "&" + k.slice(1) : ""}" target="_blank" rel="noopener">${icon("print", 18)}Proforma invoice</a>` : ""}</div>
+        <dl class="dl">${q.invoice_no ? `<dt>Proforma invoice</dt><dd>${esc(q.invoice_no)}</dd>` : ""}<dt>Order total</dt><dd>${inr(q.totals.total)}</dd><dt>Paid</dt><dd>${inr(q.totals.paid)}</dd><dt>Balance</dt><dd><b>${inr(Math.max(0, q.totals.balance))}</b></dd></dl></section>` : ""}
     </div>
     <aside class="qv-side">
       <section class="info-card">
@@ -589,20 +596,23 @@ ${pageHead(v.user ? [{ name: "My account", href: "/account" }, { name: q.ref }] 
 }
 
 // Printable quotation (Save as PDF from the browser's print dialog)
-export function quotePrintPage(site, q) {
+export function quotePrintPage(site, q, { proforma = false } = {}) {
+  const doc = proforma ? "Proforma invoice" : "Quotation";
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex">
-<title>Quotation ${esc(q.ref)} | ${esc(site.name)}</title><link rel="stylesheet" href="/assets/site.css"><link rel="stylesheet" href="/assets/store.css"><script src="/assets/store.js" defer></script></head>
+<title>${doc} ${esc(proforma ? q.invoice_no : q.ref)} | ${esc(site.name)}</title><link rel="stylesheet" href="/assets/site.css"><link rel="stylesheet" href="/assets/store.css"><script src="/assets/store.js" defer></script></head>
 <body class="print-page"><div class="print-bar"><button class="btn btn-quote" type="button" data-print>Print / save as PDF</button></div>
 <article class="sheet">
-  <header class="sheet-head"><img src="/assets/img/site/logo.webp" width="220" height="120" alt="${esc(site.name)}"><div><h1>Quotation</h1><p><b>${esc(q.ref)}</b><br>Date: ${esc(date(q.quoted_at || q.created_at))}<br>${q.valid_until ? `Valid until: ${esc(date(q.valid_until))}` : ""}</p></div></header>
+  <header class="sheet-head"><img src="/assets/img/site/logo.webp" width="220" height="120" alt="${esc(site.name)}"><div><h1>${doc}</h1><p>${proforma ? `<b>${esc(q.invoice_no)}</b><br>Date: ${esc(date(q.invoice_date))}<br>Order: ${esc(q.ref)}` : `<b>${esc(q.ref)}</b><br>Date: ${esc(date(q.quoted_at || q.created_at))}<br>${q.valid_until ? `Valid until: ${esc(date(q.valid_until))}` : ""}`}</p></div></header>
   <div class="sheet-parties">
     <div><h2>From</h2><p><b>${esc(site.name)}</b><br>${esc(site.address)}<br>${esc(site.phone)} · ${esc(site.email)}${site.gstin ? `<br>GSTIN: ${esc(site.gstin)}` : ""}</p></div>
     <div><h2>To</h2><p><b>${esc(q.company || q.name)}</b><br>${q.company ? `Attn: ${esc(q.name)}<br>` : ""}${esc(q.email)} · ${esc(q.phone)}${q.location ? `<br>Delivery: ${esc(q.location)}` : ""}${q.gstin ? `<br>GSTIN: ${esc(q.gstin)}` : ""}${q.po_number ? `<br>PO: ${esc(q.po_number)}` : ""}</p></div>
   </div>
   ${quoteItemsTable(q, { showPrices: true })}
   ${q.customer_note ? `<div class="qv-note"><b>Notes</b><p>${esc(q.customer_note)}</p></div>` : ""}
+  ${proforma && q.totals.paid > 0 ? `<table class="totals-paid"><tr><th>Received</th><td class="r">${inr(q.totals.paid)}</td></tr><tr><th>Balance due</th><td class="r"><b>${inr(Math.max(0, q.totals.balance))}</b></td></tr></table>` : ""}
+  ${proforma && site.bankDetails ? `<div class="sheet-terms"><h2>Bank details</h2><p>${esc(site.bankDetails)}</p></div>` : ""}
   ${q.terms ? `<div class="sheet-terms"><h2>Terms</h2><p>${esc(q.terms)}</p></div>` : ""}
-  <p class="sheet-foot">This is a computer-generated quotation and does not need a signature.</p>
+  <p class="sheet-foot">This is a computer-generated ${proforma ? "proforma invoice" : "quotation"} and does not need a signature.</p>
 </article></body></html>`;
 }
 

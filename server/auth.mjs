@@ -49,7 +49,7 @@ export function loadUser(req, _res, next) {
   if (token) {
     const row = one(`SELECT u.id, u.email, u.name, u.company, u.phone, u.gstin, u.address, u.role, s.expires_at
       FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND u.active = 1`, sha(token));
-    if (row && row.expires_at > Date.now()) { delete row.expires_at; req.user = row; }
+    if (row && row.expires_at > Date.now()) { delete row.expires_at; req.user = row; req.sessionHash = sha(token); }
     else if (row) run("DELETE FROM sessions WHERE token_hash = ?", sha(token));
   }
   next();
