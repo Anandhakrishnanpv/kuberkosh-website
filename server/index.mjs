@@ -294,15 +294,16 @@ const server = app.listen(PORT, () => {
   console.log(`KuberKosh store running at http://localhost:${PORT}  (admin: http://localhost:${PORT}/admin/)`);
 });
 
-// On redeploy or sleep the host sends SIGTERM: finish open requests, save to Supabase (free hosting), close the database.
+// On redeploy or sleep the host sends SIGTERM. Stop taking new connections, save to Supabase straight away
+// (free hosting; the host's proxy may keep connections open, so we do not wait for them), then close the database.
 let stopping = false;
-for (const sig of ["SIGTERM", "SIGINT"]) process.on(sig, () => {
+for (const sig of ["SIGTERM", "SIGINT"]) process.on(sig, async () => {
   if (stopping) return; stopping = true;
+  console.log(`${sig} received, shutting down`);
   setTimeout(() => process.exit(0), 25000).unref();
-  server.close(async () => {
-    if (cloudEnabled) { try { await saveToCloud(); console.log("[cloud] saved before shutdown"); } catch (e) { console.error("[cloud] final save failed:", e.message); } }
-    try { db.close(); } catch {}
-    process.exit(0);
-  });
+  server.close();
   server.closeIdleConnections?.();
+  if (cloudEnabled) { try { await saveToCloud(); console.log("[cloud] saved before shutdown"); } catch (e) { console.error("[cloud] final save failed:", e.message); } }
+  try { db.close(); } catch {}
+  process.exit(0);
 });
