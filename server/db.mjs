@@ -1,7 +1,9 @@
 // SQLite database (Node's built-in node:sqlite, no native modules to compile).
 // On first run the catalogue in src/catalog.mjs is copied in; after that the admin panel is the source of truth.
 import { DatabaseSync } from "node:sqlite";
-import { mkdirSync, existsSync, statSync } from "node:fs";
+import { mkdirSync, existsSync, statSync, rmSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { restore, configure, markDirty, cloudEnabled } from "./cloud.mjs";
 import path from "node:path";
 import { groups as seedGroups, categories as seedCats, products as seedProducts, logoBrands, otherBrands, site as seedSite } from "../src/catalog.mjs";
 
@@ -10,7 +12,10 @@ export const DATA_DIR = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR
 export const UPLOAD_DIR = path.join(DATA_DIR, "uploads");
 mkdirSync(UPLOAD_DIR, { recursive: true });
 
-export const db = new DatabaseSync(path.join(DATA_DIR, "kuberkosh.db"));
+const DB_FILE = path.join(DATA_DIR, "kuberkosh.db");
+// Free hosting: fetch the saved database and photos from Supabase before opening (no-op when not configured)
+if (cloudEnabled) await restore(DB_FILE, UPLOAD_DIR);
+export const db = new DatabaseSync(DB_FILE);
 db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;");
 
 db.exec(`
@@ -98,8 +103,9 @@ addColumn("quotes", "assigned_to", "INTEGER");          // admin / staff member 
 // ------------------------------------------------------------ small helpers
 export const one = (sql, ...a) => db.prepare(sql).get(...a);
 export const many = (sql, ...a) => db.prepare(sql).all(...a);
-export const run = (sql, ...a) => db.prepare(sql).run(...a);
+export const run = (sql, ...a) => { const r = db.prepare(sql).run(...a); if (r.changes) markDirty(); return r; };
 export function tx(fn) {
+  markDirty();
   db.exec("BEGIN");
   try { const r = fn(); db.exec("COMMIT"); return r; } catch (e) { db.exec("ROLLBACK"); throw e; }
 }
@@ -241,3 +247,14 @@ export const isStaff = (u) => !!u && (u.role === "admin" || u.role === "staff");
 export function addEvent(quoteId, kind, text = "", actor = "", isPublic = 1) {
   run("INSERT INTO quote_events(quote_id, kind, text, actor, public) VALUES(?,?,?,?,?)", quoteId, kind, text, actor, isPublic ? 1 : 0);
 }
+
+// Consistent copy of the live database for the Supabase backup (cloud.mjs)
+configure({
+  uploadDir: UPLOAD_DIR,
+  makeSnapshot: () => {
+    const f = path.join(DATA_DIR, `.snapshot-${randomBytes(4).toString("hex")}.db`);
+    rmSync(f, { force: true });
+    db.exec(`VACUUM INTO '${f.replace(/'/g, "''")}'`);
+    return f;
+  },
+});

@@ -11,6 +11,7 @@ import { hashPassword, checkPassword, passwordProblem, startSession, endSession,
 import { sendMail } from "./mail.mjs";
 import * as V from "./views.mjs";
 import { A } from "./admin.mjs";
+import { cloudEnabled, save as saveToCloud } from "./cloud.mjs";
 import { str, emailOk, bad, ip, quoteUrl, absUrl, itemsText, quoteRef } from "./util.mjs";
 
 const PORT = Number(process.env.PORT || 4300);
@@ -288,10 +289,20 @@ app.use((err, req, res, _next) => {
 // Clear out expired sessions and old throttle rows once an hour
 setInterval(() => { run("DELETE FROM sessions WHERE expires_at < ?", Date.now()); run("DELETE FROM login_attempts WHERE first_at < ?", Date.now() - 864e5); }, 3600e3).unref();
 
-const server = app.listen(PORT, () => console.log(`KuberKosh store running at http://localhost:${PORT}  (admin: http://localhost:${PORT}/admin/)`));
+const server = app.listen(PORT, () => {
+  console.log(cloudEnabled ? "Saving data to Supabase Storage (free hosting mode)" : "Saving data on this computer (data/ folder)");
+  console.log(`KuberKosh store running at http://localhost:${PORT}  (admin: http://localhost:${PORT}/admin/)`);
+});
 
-// On redeploy the host sends SIGTERM: finish open requests, then close the database cleanly.
+// On redeploy or sleep the host sends SIGTERM: finish open requests, save to Supabase (free hosting), close the database.
+let stopping = false;
 for (const sig of ["SIGTERM", "SIGINT"]) process.on(sig, () => {
-  server.close(() => { try { db.close(); } catch {} process.exit(0); });
-  setTimeout(() => process.exit(0), 8000).unref();
+  if (stopping) return; stopping = true;
+  setTimeout(() => process.exit(0), 25000).unref();
+  server.close(async () => {
+    if (cloudEnabled) { try { await saveToCloud(); console.log("[cloud] saved before shutdown"); } catch (e) { console.error("[cloud] final save failed:", e.message); } }
+    try { db.close(); } catch {}
+    process.exit(0);
+  });
+  server.closeIdleConnections?.();
 });

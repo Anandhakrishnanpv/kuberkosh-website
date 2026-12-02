@@ -64,7 +64,8 @@ values from `.env.example`. With Gmail / Google Workspace, use an App Password.
 The earlier site ran on GitHub Pages, which can only host fixed files. This version has a server and a database,
 so it needs a Node.js host with a **persistent disk** for the `data/` folder.
 
-**Render is set up and ready: follow [DEPLOY-RENDER.md](DEPLOY-RENDER.md)** (the settings are in `render.yaml`). Other options:
+**Free hosting is set up: Render (free plan) + Supabase Storage. Follow [DEPLOY-RENDER.md](DEPLOY-RENDER.md)** (settings in `render.yaml`).
+With `SUPABASE_URL` and `SUPABASE_SERVICE_KEY` set, the database and photos are saved to Supabase and restored on every start (`server/cloud.mjs`). Other options:
 
 - **Render** (Web Service + Disk), **Railway** (with a Volume), or **Fly.io** (with a Volume)
 - Any VPS (Hostinger, DigitalOcean, AWS Lightsail): run `npm start` behind Nginx with HTTPS, kept running with `pm2`
@@ -85,6 +86,8 @@ Settings on the host:
 | `server/views.mjs` | Storefront page templates |
 | `server/auth.mjs` | Passwords, sign-in sessions, rate limits |
 | `server/mail.mjs` | Email sending |
+| `server/admin.mjs` | Admin API (quotes, payments, invoices, reports, products, customers, settings) |
+| `server/cloud.mjs` | Saves the database and photos to Supabase Storage for free hosting |
 | `server/public/store.js`, `store.css` | Storefront behaviour and extra styles |
 | `server/public/admin/` | Admin panel |
 | `src/site.css`, `src/img`, `src/fonts` | Shared styles, product photos, brand logos, fonts |

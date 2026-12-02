@@ -1,32 +1,33 @@
-# Render Blueprint: creates the KuberKosh web service with a persistent disk for the database and uploads.
+# Render Blueprint (free plan): one web service. The free plan has no disk, so the database and uploaded
+# photos are saved to Supabase Storage (free) and restored on every start. See DEPLOY-RENDER.md.
 # In Render: New > Blueprint > pick this repository. Values marked "sync: false" are asked for during setup.
 services:
   - type: web
     name: kuberkosh
     runtime: node
-    plan: starter            # a persistent disk needs a paid plan; the free plan would lose all data on every deploy
+    plan: free               # sleeps after 15 minutes without visitors; the next visit wakes it (about a minute)
     region: singapore        # closest Render region to India
     branch: main
     buildCommand: npm ci --omit=dev
     startCommand: npm start
     healthCheckPath: /healthz
     autoDeploy: true
-    disk:
-      name: kuberkosh-data
-      mountPath: /var/data
-      sizeGB: 1
     envVars:
       - key: NODE_VERSION
         value: "24"
-      - key: DATA_DIR
-        value: /var/data
       - key: TRUST_PROXY
         value: "1"
+      - key: SUPABASE_URL          # Supabase > Project Settings > API > Project URL
+        sync: false
+      - key: SUPABASE_SERVICE_KEY  # Supabase > Project Settings > API > service_role secret key (keep private)
+        sync: false
+      - key: SUPABASE_BUCKET
+        value: kuberkosh
       - key: ADMIN_EMAIL
         value: info@kuberkoshindia.com
-      - key: ADMIN_PASSWORD      # password for the first admin sign-in; change it in the admin panel afterwards
+      - key: ADMIN_PASSWORD        # password for the first admin sign-in; change it in the admin panel afterwards
         sync: false
-      - key: SITE_URL            # leave empty until the domain is connected; the onrender.com address is used meanwhile
+      - key: SITE_URL              # leave empty until a domain is connected; the onrender.com address is used meanwhile
         sync: false
       - key: SMTP_HOST
         sync: false
