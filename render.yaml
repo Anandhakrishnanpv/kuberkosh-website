@@ -9,7 +9,7 @@ services:
     region: singapore        # closest Render region to India
     branch: main
     buildCommand: npm ci --omit=dev
-    startCommand: npm start
+    startCommand: node --disable-warning=ExperimentalWarning server/index.mjs   # started directly so it receives SIGTERM and saves to Supabase before stopping
     healthCheckPath: /healthz
     autoDeploy: true
     envVars:
