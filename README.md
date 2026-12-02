@@ -17,14 +17,22 @@ payments, as agreed with the owner: every sale goes through a quotation.
 - Contact form, WhatsApp buttons, sitemap.xml, robots.txt, structured data for search engines
 
 **Admin panel** at `/admin/`
-- Dashboard: new requests, quotes awaiting reply, orders to dispatch, accepted order value, 30-day chart, most requested and most viewed products
-- Quotes & orders: filter by status, search, price each line, discount / freight / GST, delivery time per line, message to customer, send or resend quotation, change status, order and dispatch updates, internal notes, history, CSV export
-- Record phone / WhatsApp enquiries as quotes
-- Products: add, edit, hide, feature, delete, upload images, options, technical specifications, brand, part number, unit, minimum order
-- Categories and menu groups: add, edit, reorder, hide
-- Customers: list with quote and order counts, disable accounts
-- Messages from the contact form
-- Settings: company details, GSTIN, WhatsApp, alert email, quotation defaults (GST, validity, terms), brands, social links, admin users, password
+- Dashboard: new requests, quotes awaiting reply, orders to dispatch, order value, money still to collect, received this month, a **Needs attention** list (requests waiting over a day, quotes expiring or expired, slow dispatches, unpaid balances), 30-day chart
+- **Search everything** box at the top: quotes, invoice and PO numbers, products, customers, messages
+- Quotes & orders: tabs by status, filters (dates, who handles it, source), pages, CSV export of the filtered list
+- Quote page: price each line (list prices fill in automatically), discount / freight / GST, send or resend, assign to a team member, copy as a new quote, change status, notes (internal or shown to the customer), order and dispatch updates
+- **Payments**: record each payment (UPI, bank transfer, cheque…), see paid and balance; customers see it on their order page
+- **Proforma invoices**: numbered automatically (prefix and next number in Settings), printable with your bank details, emailed on request
+- Record phone / WhatsApp enquiries; turn a contact-form message into a quote with one click
+- Products: add, edit, duplicate, hide, feature, internal **list price**, photos (optimised to HD), options, specifications; **bulk** show / hide / feature / move / change prices by % / delete; **CSV export and import** (checked before saving)
+- Categories and menu groups
+- **Customers**: profile with all quotes, order value, paid and balance; internal notes; add accounts for phone customers (earlier guest quotes are linked); reset passwords; disable accounts; CSV export
+- Messages from the contact form (unread filter, mark all read, make quote)
+- **Reports**: any date range or presets (this month, financial year…): requests, quotations accepted %, order value, average order, payments received, money to collect, response time, month-by-month chart, top customers, top products, sales by category, sources; CSV exports
+- **Website**: announcement bar, home banner text, About page text, vision and mission, and upload new banner photos
+- **Team**: admins (everything) and staff (daily work only: no settings, website, team, deleting, imports or backups); reset team passwords
+- **Activity log**: who changed what and when
+- Settings: company details, GSTIN, WhatsApp, alert email, quotation defaults, invoice numbering and bank details, brands, social links, test email, **database backup download**, my password, sign out other devices
 
 ## Run it on this computer
 
@@ -100,6 +108,7 @@ Settings on the host:
 - Sign-in, sign-up, quote and contact forms are rate-limited and have a spam trap
 - API writes accept only JSON from this site's own pages (cross-site requests are refused)
 - Uploaded images are checked by their content (JPG, PNG, WebP only, up to 20 MB)
+- Every admin change is recorded in the activity log; staff accounts cannot change settings, delete records, import or download backups
 - Guests can open a quotation only with its private link; customers only see their own quotes
 - Content Security Policy and other protective headers on every page
 

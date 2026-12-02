@@ -759,8 +759,11 @@ A.delete("/site-image/:name", adminOnly, (req, res) => {
 // Database backup: a consistent copy of the live database (VACUUM INTO), downloaded and then removed.
 A.get("/backup", adminOnly, (req, res) => {
   const name = `kuberkosh-backup-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, "-")}.db`;
-  const f = path.join(DATA_DIR, `.${randomBytes(6).toString("hex")}-${name}`);
+  const f = path.join(DATA_DIR, `backup-tmp-${randomBytes(6).toString("hex")}.db`);
   db.exec(`VACUUM INTO '${f.replace(/'/g, "''")}'`);
   run("INSERT INTO audit_log(user_id, user_name, action, entity) VALUES(?,?,?,?)", req.user.id, req.user.name, "Downloaded database backup", "settings");
-  res.download(f, name, () => rmSync(f, { force: true }));
+  res.download(f, name, (err) => {
+    rmSync(f, { force: true });
+    if (err && !res.headersSent) bad(res, "The backup could not be sent. Please try again.", 500);
+  });
 });
